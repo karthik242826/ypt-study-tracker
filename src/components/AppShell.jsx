@@ -80,7 +80,7 @@ export default function AppShell({ children, onOpenBackup }) {
         {/* Brand */}
         <div className="flex items-center gap-3 px-2 mb-7">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500/20 via-purple-500/20 to-pink-500/20 border border-white/10 flex items-center justify-center shadow-lg">
-            <img src="/icons/icon.svg" alt="YPT" className="w-7 h-7" />
+            <img src={`${import.meta.env.BASE_URL}icons/icon.svg`} alt="YPT" className="w-7 h-7" />
           </div>
           <div className="min-w-0">
             <h1 className="text-sm font-bold tracking-tight text-white truncate">
@@ -217,7 +217,7 @@ export default function AppShell({ children, onOpenBackup }) {
         <header className="md:hidden sticky top-0 z-30 bg-[#0a0a0f]/85 backdrop-blur-xl border-b border-white/[0.06] safe-top">
           <div className="flex items-center justify-between px-4 py-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
-              <img src="/icons/icon.svg" alt="YPT" className="w-7 h-7 rounded-lg" />
+              <img src={`${import.meta.env.BASE_URL}icons/icon.svg`} alt="YPT" className="w-7 h-7 rounded-lg" />
               <div className="min-w-0">
                 <div className="text-sm font-bold text-white leading-tight truncate">
                   {currentPage === 'timer'

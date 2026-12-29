@@ -13,7 +13,7 @@ export default function App() {
   const [backupOpen, setBackupOpen] = useState(false);
 
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={import.meta.env.BASE_URL}>
       <AppShell onOpenBackup={() => setBackupOpen(true)}>
         <Routes>
           <Route index element={<TimerView onOpenBackup={() => setBackupOpen(true)} />} />
