@@ -1,0 +1,664 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { createInitialState } from '../store/defaults';
+import {
+  buildExportPayload,
+  localStorageAdapter,
+  mergeStates,
+  parseImportedJson,
+} from '../store/storageAdapter';
+import {
+  clipSessionToDate,
+  generateId,
+  getDateKey,
+  splitSessionByDate,
+} from '../utils/time';
+import { playCompletionChime } from '../utils/sound';
+
+const StudyContext = createContext(null);
+
+export function StudyProvider({ children, storageAdapter = localStorageAdapter }) {
+  const [state, setState] = useState(() => storageAdapter.load());
+  // `now` drives live timer display via exact Date.now() - activeStartTime math
+  const [now, setNow] = useState(() => Date.now());
+  const [focusOpen, setFocusOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState('timer');
+  const [plannerDate, setPlannerDate] = useState(() => getDateKey());
+  const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((message, tone = 'info') => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ message, tone, id: Date.now() });
+    toastTimerRef.current = setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  // Persist every state change immediately to localStorage
+  useEffect(() => {
+    storageAdapter.save(state);
+  }, [state, storageAdapter]);
+
+  // High-accuracy timer refresh loop + immediate wake-up sync
+  useEffect(() => {
+    const syncClock = () => setNow(Date.now());
+
+    // Immediately resync on return from locked phone screen or background tab
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncClock();
+      }
+    };
+    window.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncClock);
+    window.addEventListener('pageshow', syncClock);
+
+    // Tick every 250ms only while a timer is active so second transitions are crisp
+    // and never drift even if the browser throttles timers
+    let intervalId = null;
+    if (state.active_timer) {
+      syncClock();
+      intervalId = setInterval(syncClock, 250);
+    }
+
+    return () => {
+      if (intervalId) clearInterval(intervalId);
+      window.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncClock);
+      window.removeEventListener('pageshow', syncClock);
+    };
+  }, [state.active_timer]);
+
+  // Keep document title updated with live timer while studying
+  useEffect(() => {
+    if (!state.active_timer) {
+      document.title = 'YPT Banking & IT Study Tracker';
+      return;
+    }
+    const elapsed = Math.max(0, now - state.active_timer.activeStartTime);
+    const totalSec = Math.floor(elapsed / 1000);
+    const h = Math.floor(totalSec / 3600);
+    const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+    const s = String(totalSec % 60).padStart(2, '0');
+    const subj = state.subjects.find((item) => item.id === state.active_timer.subjectId);
+    const prefix = h > 0 ? `${h}:${m}:${s}` : `${m}:${s}`;
+    document.title = `${prefix} • ${subj?.shortName || 'Studying'} | YPT`;
+  }, [now, state.active_timer, state.subjects]);
+
+  // Pomodoro completion soft chime
+  useEffect(() => {
+    const timer = state.active_timer;
+    if (!timer || timer.mode !== 'pomodoro' || timer.chimePlayed) return;
+    const elapsed = Math.max(0, now - timer.activeStartTime);
+    if (elapsed >= timer.pomodoroDurationMs) {
+      if (state.settings.soundEnabled) {
+        playCompletionChime();
+      }
+      showToast('Pomodoro target reached! Take a break or keep going.', 'success');
+      setState((prev) =>
+        prev.active_timer
+          ? { ...prev, active_timer: { ...prev.active_timer, chimePlayed: true } }
+          : prev
+      );
+    }
+  }, [now, state.active_timer, state.settings.soundEnabled, showToast]);
+
+  const commitActiveToSessions = useCallback((currentState, endTime) => {
+    const timer = currentState.active_timer;
+    if (!timer) return currentState.study_sessions;
+
+    const safeStart = timer.activeStartTime;
+    const safeEnd = Math.max(endTime, safeStart);
+    const duration = safeEnd - safeStart;
+
+    // Ignore accidental micro-clicks shorter than 1 second
+    if (duration < 1000) return currentState.study_sessions;
+
+    const chunks = splitSessionByDate(safeStart, safeEnd);
+    const newRecords = chunks.map((chunk) => ({
+      id: generateId('sess'),
+      subjectId: timer.subjectId,
+      startTime: chunk.startTime,
+      endTime: chunk.endTime,
+      durationMs: chunk.durationMs,
+      dateKey: chunk.dateKey,
+      mode: timer.mode,
+      taskId: timer.taskId || null,
+      taskTitle: timer.taskTitle || null,
+      note: timer.note || '',
+      createdAt: new Date(safeEnd).toISOString(),
+    }));
+
+    return [...currentState.study_sessions, ...newRecords].sort((a, b) => a.startTime - b.startTime);
+  }, []);
+
+  const stopTimer = useCallback(
+    (options = {}) => {
+      const endTime = Date.now();
+      let savedMs = 0;
+      setState((prev) => {
+        if (!prev.active_timer) return prev;
+        savedMs = Math.max(0, endTime - prev.active_timer.activeStartTime);
+        const nextSessions = commitActiveToSessions(prev, endTime);
+        return {
+          ...prev,
+          study_sessions: nextSessions,
+          active_timer: null,
+        };
+      });
+      if (!options.keepFocusOpen) {
+        setFocusOpen(false);
+      }
+      if (savedMs >= 1000 && !options.silent) {
+        const mins = Math.floor(savedMs / 60000);
+        const secs = Math.floor((savedMs % 60000) / 1000);
+        const label = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+        showToast(`Session saved (${label})`, 'success');
+      }
+    },
+    [commitActiveToSessions, showToast]
+  );
+
+  const startTimer = useCallback(
+    (subjectId, options = {}) => {
+      const startTime = Date.now();
+      setNow(startTime);
+      setState((prev) => {
+        const exists = prev.subjects.some((s) => s.id === subjectId);
+        if (!exists) return prev;
+
+        // If already running the exact same subject without switching task, toggle pause/stop
+        const isSameSubject =
+          prev.active_timer &&
+          prev.active_timer.subjectId === subjectId &&
+          !options.forceStart;
+
+        if (isSameSubject) {
+          const nextSessions = commitActiveToSessions(prev, startTime);
+          return {
+            ...prev,
+            study_sessions: nextSessions,
+            active_timer: null,
+          };
+        }
+
+        // Auto-save previously running subject if switching seamlessly
+        const nextSessions = prev.active_timer
+          ? commitActiveToSessions(prev, startTime)
+          : prev.study_sessions;
+
+        const mode = options.mode || prev.active_timer?.mode || 'stopwatch';
+        const pomodoroDurationMs =
+          (options.pomodoroMinutes || prev.settings.pomodoroMinutes || 50) * 60000;
+
+        return {
+          ...prev,
+          study_sessions: nextSessions,
+          active_timer: {
+            subjectId,
+            activeStartTime: startTime,
+            mode,
+            pomodoroDurationMs,
+            taskId: options.taskId || null,
+            taskTitle: options.taskTitle || null,
+            note: options.note || '',
+            chimePlayed: false,
+          },
+        };
+      });
+
+      if (options.openFocus) {
+        setFocusOpen(true);
+      }
+    },
+    [commitActiveToSessions]
+  );
+
+  const updateActiveTimerMeta = useCallback((patch) => {
+    setState((prev) => {
+      if (!prev.active_timer) return prev;
+      return {
+        ...prev,
+        active_timer: {
+          ...prev.active_timer,
+          ...patch,
+          ...(patch.pomodoroDurationMs !== undefined ? { chimePlayed: false } : {}),
+        },
+      };
+    });
+  }, []);
+
+  // Subjects CRUD
+  const addSubject = useCallback(
+    ({ name, shortName, color, targetMinutesPerDay }) => {
+      const id = generateId('subj');
+      setState((prev) => ({
+        ...prev,
+        subjects: [
+          ...prev.subjects,
+          {
+            id,
+            name: name.trim(),
+            shortName: (shortName || name).trim().slice(0, 14),
+            color,
+            targetMinutesPerDay: Math.max(0, Number(targetMinutesPerDay) || 60),
+            sortOrder: prev.subjects.length,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }));
+      showToast(`Added "${name.trim()}"`, 'success');
+      return id;
+    },
+    [showToast]
+  );
+
+  const updateSubject = useCallback(
+    (id, patch) => {
+      setState((prev) => ({
+        ...prev,
+        subjects: prev.subjects.map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                ...patch,
+                name: (patch.name ?? s.name).trim(),
+                shortName: (patch.shortName ?? patch.name ?? s.shortName).trim().slice(0, 14),
+              }
+            : s
+        ),
+      }));
+      showToast('Subject updated', 'success');
+    },
+    [showToast]
+  );
+
+  const deleteSubject = useCallback(
+    (id) => {
+      setState((prev) => {
+        if (prev.subjects.length <= 1) return prev;
+        const remaining = prev.subjects.filter((s) => s.id !== id);
+        const isActive = prev.active_timer?.subjectId === id;
+        return {
+          ...prev,
+          subjects: remaining,
+          active_timer: isActive ? null : prev.active_timer,
+          study_sessions: prev.study_sessions.filter((sess) => sess.subjectId !== id),
+          tasks: prev.tasks.filter((task) => task.subjectId !== id),
+        };
+      });
+      showToast('Subject removed', 'info');
+    },
+    [showToast]
+  );
+
+  // Study Sessions CRUD (manual logger / edit / delete)
+  const addManualSession = useCallback(
+    ({ subjectId, startTime, endTime, note = '' }) => {
+      if (endTime <= startTime) {
+        showToast('End time must be after start time', 'error');
+        return false;
+      }
+      const chunks = splitSessionByDate(startTime, endTime);
+      const createdAt = new Date().toISOString();
+      const records = chunks.map((chunk) => ({
+        id: generateId('sess_manual'),
+        subjectId,
+        startTime: chunk.startTime,
+        endTime: chunk.endTime,
+        durationMs: chunk.durationMs,
+        dateKey: chunk.dateKey,
+        mode: 'manual',
+        taskId: null,
+        taskTitle: null,
+        note: note.trim(),
+        createdAt,
+      }));
+      setState((prev) => ({
+        ...prev,
+        study_sessions: [...prev.study_sessions, ...records].sort(
+          (a, b) => a.startTime - b.startTime
+        ),
+      }));
+      showToast('Study session logged', 'success');
+      return true;
+    },
+    [showToast]
+  );
+
+  const updateSession = useCallback(
+    (id, { subjectId, startTime, endTime, note }) => {
+      if (endTime <= startTime) {
+        showToast('End time must be after start time', 'error');
+        return false;
+      }
+      setState((prev) => ({
+        ...prev,
+        study_sessions: prev.study_sessions
+          .map((s) =>
+            s.id === id
+              ? {
+                  ...s,
+                  subjectId: subjectId ?? s.subjectId,
+                  startTime,
+                  endTime,
+                  durationMs: endTime - startTime,
+                  dateKey: getDateKey(startTime),
+                  note: note !== undefined ? note.trim() : s.note,
+                }
+              : s
+          )
+          .sort((a, b) => a.startTime - b.startTime),
+      }));
+      showToast('Session updated', 'success');
+      return true;
+    },
+    [showToast]
+  );
+
+  const deleteSession = useCallback(
+    (id) => {
+      setState((prev) => ({
+        ...prev,
+        study_sessions: prev.study_sessions.filter((s) => s.id !== id),
+      }));
+      showToast('Session deleted', 'info');
+    },
+    [showToast]
+  );
+
+  // Exams CRUD
+  const addExam = useCallback(
+    ({ name, subtitle = '', date, color = '#3b82f6', pinned = true }) => {
+      setState((prev) => ({
+        ...prev,
+        exams: [
+          ...prev.exams,
+          { id: generateId('exam'), name: name.trim(), subtitle: subtitle.trim(), date, color, pinned },
+        ],
+      }));
+      showToast(`Added exam "${name.trim()}"`, 'success');
+    },
+    [showToast]
+  );
+
+  const updateExam = useCallback((id, patch) => {
+    setState((prev) => ({
+      ...prev,
+      exams: prev.exams.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+    }));
+  }, []);
+
+  const deleteExam = useCallback(
+    (id) => {
+      setState((prev) => ({
+        ...prev,
+        exams: prev.exams.filter((e) => e.id !== id),
+      }));
+      showToast('Exam removed', 'info');
+    },
+    [showToast]
+  );
+
+  // Tasks CRUD
+  const addTask = useCallback(
+    ({ subjectId, title, priority = 'medium' }) => {
+      setState((prev) => ({
+        ...prev,
+        tasks: [
+          {
+            id: generateId('task'),
+            subjectId,
+            title: title.trim(),
+            priority,
+            completed: false,
+            createdAt: new Date().toISOString(),
+            completedAt: null,
+          },
+          ...prev.tasks,
+        ],
+      }));
+      showToast('Task added', 'success');
+    },
+    [showToast]
+  );
+
+  const toggleTask = useCallback((id) => {
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.id === id
+          ? {
+              ...t,
+              completed: !t.completed,
+              completedAt: !t.completed ? new Date().toISOString() : null,
+            }
+          : t
+      ),
+    }));
+  }, []);
+
+  const updateTask = useCallback((id, patch) => {
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    }));
+  }, []);
+
+  const deleteTask = useCallback((id) => {
+    setState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.filter((t) => t.id !== id),
+    }));
+  }, []);
+
+  // Settings
+  const updateSettings = useCallback((patch) => {
+    setState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...patch },
+    }));
+  }, []);
+
+  // Export / Import / Sample / Reset
+  const exportJson = useCallback(() => {
+    const payload = buildExportPayload(state);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ypt-banking-backup-${getDateKey()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('Backup JSON exported', 'success');
+  }, [state, showToast]);
+
+  const importJson = useCallback(
+    (jsonText, mode = 'replace') => {
+      const imported = parseImportedJson(jsonText);
+      setState((prev) => (mode === 'merge' ? mergeStates(prev, imported) : imported));
+      showToast(
+        mode === 'merge' ? 'Backup merged successfully' : 'Backup restored successfully',
+        'success'
+      );
+      return true;
+    },
+    [showToast]
+  );
+
+  const resetAllData = useCallback(() => {
+    storageAdapter.clear();
+    setState(createInitialState());
+    setFocusOpen(false);
+    showToast('All data reset to defaults', 'info');
+  }, [storageAdapter, showToast]);
+
+  // Derived helpers
+  const todayKey = getDateKey(now);
+
+  const subjectMap = useMemo(() => {
+    const map = {};
+    for (const s of state.subjects) map[s.id] = s;
+    return map;
+  }, [state.subjects]);
+
+  const activeElapsedMs = state.active_timer
+    ? Math.max(0, now - state.active_timer.activeStartTime)
+    : 0;
+
+  const activeSubject = state.active_timer ? subjectMap[state.active_timer.subjectId] || null : null;
+
+  // Today's totals per subject (including live active timer)
+  const todayBreakdown = useMemo(() => {
+    const bySubject = {};
+    let totalMs = 0;
+
+    for (const s of state.subjects) bySubject[s.id] = 0;
+
+    for (const sess of state.study_sessions) {
+      const clip = clipSessionToDate(sess.startTime, sess.endTime, todayKey);
+      if (clip) {
+        bySubject[sess.subjectId] = (bySubject[sess.subjectId] || 0) + clip.durationMs;
+        totalMs += clip.durationMs;
+      }
+    }
+
+    if (state.active_timer) {
+      const liveClip = clipSessionToDate(
+        state.active_timer.activeStartTime,
+        now,
+        todayKey
+      );
+      if (liveClip) {
+        bySubject[state.active_timer.subjectId] =
+          (bySubject[state.active_timer.subjectId] || 0) + liveClip.durationMs;
+        totalMs += liveClip.durationMs;
+      }
+    }
+
+    return { bySubject, totalMs };
+  }, [state.subjects, state.study_sessions, state.active_timer, todayKey, now]);
+
+  const getSessionsForDate = useCallback(
+    (dateKey, includeLive = true) => {
+      const list = [];
+      for (const sess of state.study_sessions) {
+        const clip = clipSessionToDate(sess.startTime, sess.endTime, dateKey);
+        if (clip) {
+          list.push({
+            ...sess,
+            clippedStart: clip.start,
+            clippedEnd: clip.end,
+            clippedDurationMs: clip.durationMs,
+            isLive: false,
+          });
+        }
+      }
+      if (includeLive && state.active_timer) {
+        const liveClip = clipSessionToDate(state.active_timer.activeStartTime, now, dateKey);
+        if (liveClip && liveClip.durationMs > 0) {
+          list.push({
+            id: '__live__',
+            subjectId: state.active_timer.subjectId,
+            startTime: state.active_timer.activeStartTime,
+            endTime: now,
+            durationMs: liveClip.durationMs,
+            clippedStart: liveClip.start,
+            clippedEnd: liveClip.end,
+            clippedDurationMs: liveClip.durationMs,
+            dateKey,
+            mode: state.active_timer.mode,
+            taskId: state.active_timer.taskId,
+            taskTitle: state.active_timer.taskTitle,
+            note: state.active_timer.note || '',
+            isLive: true,
+          });
+        }
+      }
+      return list.sort((a, b) => a.clippedStart - b.clippedStart);
+    },
+    [state.study_sessions, state.active_timer, now]
+  );
+
+  // Totals per date key map for fast heatmaps & streaks
+  const dailyTotalsMap = useMemo(() => {
+    const map = {};
+    for (const sess of state.study_sessions) {
+      const chunks = splitSessionByDate(sess.startTime, sess.endTime);
+      for (const chunk of chunks) {
+        map[chunk.dateKey] = (map[chunk.dateKey] || 0) + chunk.durationMs;
+      }
+    }
+    if (state.active_timer) {
+      const chunks = splitSessionByDate(state.active_timer.activeStartTime, now);
+      for (const chunk of chunks) {
+        map[chunk.dateKey] = (map[chunk.dateKey] || 0) + chunk.durationMs;
+      }
+    }
+    return map;
+  }, [state.study_sessions, state.active_timer, now]);
+
+  const value = {
+    state,
+    subjects: state.subjects,
+    sessions: state.study_sessions,
+    activeTimer: state.active_timer,
+    activeSubject,
+    activeElapsedMs,
+    exams: state.exams,
+    tasks: state.tasks,
+    settings: state.settings,
+    subjectMap,
+    now,
+    todayKey,
+    todayBreakdown,
+    dailyTotalsMap,
+    getSessionsForDate,
+    // Navigation & overlays
+    activeTab,
+    setActiveTab,
+    focusOpen,
+    setFocusOpen,
+    plannerDate,
+    setPlannerDate,
+    toast,
+    showToast,
+    // Actions
+    startTimer,
+    stopTimer,
+    updateActiveTimerMeta,
+    addSubject,
+    updateSubject,
+    deleteSubject,
+    addManualSession,
+    updateSession,
+    deleteSession,
+    addExam,
+    updateExam,
+    deleteExam,
+    addTask,
+    toggleTask,
+    updateTask,
+    deleteTask,
+    updateSettings,
+    exportJson,
+    importJson,
+    resetAllData,
+  };
+
+  return <StudyContext.Provider value={value}>{children}</StudyContext.Provider>;
+}
+
+export function useStudy() {
+  const ctx = useContext(StudyContext);
+  if (!ctx) throw new Error('useStudy must be used within StudyProvider');
+  return ctx;
+}
