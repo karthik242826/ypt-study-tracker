@@ -4,6 +4,7 @@ import {
   Clock,
   CalendarDays,
   BarChart3,
+  ClipboardCheck,
   Target,
   Database,
   Smartphone,
@@ -20,6 +21,7 @@ const NAV_ITEMS = [
   { id: 'timer', path: '/', label: 'Timer', icon: Clock, end: true },
   { id: 'planner', path: '/planner', label: 'Planner', icon: CalendarDays },
   { id: 'stats', path: '/stats', label: 'Stats', icon: BarChart3 },
+  { id: 'mocks', path: '/mocks', label: 'Mocks & Lags', shortLabel: 'Mocks', icon: ClipboardCheck },
   { id: 'exams', path: '/exams', label: 'Exams & Tasks', shortLabel: 'Exams', icon: Target },
 ];
 
@@ -44,6 +46,8 @@ export default function AppShell({ children, onOpenBackup, onOpenSync }) {
       ? 'planner'
       : pathname === '/stats'
       ? 'stats'
+      : pathname === '/mocks'
+      ? 'mocks'
       : pathname === '/exams'
       ? 'exams'
       : 'timer';
@@ -264,6 +268,8 @@ export default function AppShell({ children, onOpenBackup, onOpenSync }) {
                     ? 'Timeline Planner'
                     : currentPage === 'stats'
                     ? 'Stats & Heatmap'
+                    : currentPage === 'mocks'
+                    ? 'Mocks & Lags'
                     : 'Exams & Tasks'}
                 </div>
                 <div className="text-[10px] text-slate-400 leading-tight">
@@ -368,7 +374,7 @@ export default function AppShell({ children, onOpenBackup, onOpenSync }) {
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0d0f17]/92 backdrop-blur-xl border-t border-white/[0.08] safe-bottom">
-        <div className="grid grid-cols-4 px-2 pt-1.5 pb-1">
+        <div className="grid grid-cols-5 px-1.5 pt-1.5 pb-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (

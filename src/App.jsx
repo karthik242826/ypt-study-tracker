@@ -4,6 +4,7 @@ import AppShell from './components/AppShell';
 import TimerView from './components/TimerView';
 import PlannerView from './components/PlannerView';
 import StatsView from './components/StatsView';
+import MocksView from './components/MocksView';
 import ExamsTasksView from './components/ExamsTasksView';
 import FocusModeOverlay from './components/FocusModeOverlay';
 import BackupSettingsModal from './components/BackupSettingsModal';
@@ -24,6 +25,7 @@ export default function App() {
           <Route index element={<TimerView onOpenBackup={() => setBackupOpen(true)} />} />
           <Route path="planner" element={<PlannerView />} />
           <Route path="stats" element={<StatsView />} />
+          <Route path="mocks" element={<MocksView />} />
           <Route path="exams" element={<ExamsTasksView />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

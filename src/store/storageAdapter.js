@@ -116,8 +116,79 @@ export function normalizeState(raw) {
           priority: ['high', 'medium', 'low'].includes(t.priority) ? t.priority : 'medium',
           completed: Boolean(t.completed),
           createdAt: t.createdAt || new Date().toISOString(),
+          updatedAt: t.updatedAt || t.createdAt || new Date().toISOString(),
           completedAt: t.completedAt || null,
         }))
+    : [];
+
+  const mocks = Array.isArray(raw.mocks)
+    ? raw.mocks
+        .filter((m) => m && typeof m.id === 'string' && typeof m.title === 'string')
+        .map((m) => ({
+          id: m.id,
+          title: m.title.trim(),
+          examCategory: typeof m.examCategory === 'string' ? m.examCategory : 'IBPS SO IT Officer',
+          date: typeof m.date === 'string' ? m.date : '',
+          platform: typeof m.platform === 'string' ? m.platform.trim() : '',
+          score: Number.isFinite(Number(m.score)) ? Number(m.score) : 0,
+          maxScore: Number.isFinite(Number(m.maxScore)) && Number(m.maxScore) > 0 ? Number(m.maxScore) : 100,
+          percentile:
+            m.percentile !== null && m.percentile !== '' && Number.isFinite(Number(m.percentile))
+              ? Number(m.percentile)
+              : null,
+          accuracy:
+            m.accuracy !== null && m.accuracy !== '' && Number.isFinite(Number(m.accuracy))
+              ? Number(m.accuracy)
+              : null,
+          attempted: Number.isFinite(Number(m.attempted)) ? Math.max(0, Number(m.attempted)) : null,
+          correct: Number.isFinite(Number(m.correct)) ? Math.max(0, Number(m.correct)) : null,
+          wrong: Number.isFinite(Number(m.wrong)) ? Math.max(0, Number(m.wrong)) : null,
+          timeTakenMin:
+            m.timeTakenMin !== null && m.timeTakenMin !== '' && Number.isFinite(Number(m.timeTakenMin))
+              ? Number(m.timeTakenMin)
+              : null,
+          sections: Array.isArray(m.sections)
+            ? m.sections
+                .filter((sec) => sec && typeof sec.subjectId === 'string')
+                .map((sec) => ({
+                  subjectId: sec.subjectId,
+                  score: Number.isFinite(Number(sec.score)) ? Number(sec.score) : 0,
+                  maxScore:
+                    Number.isFinite(Number(sec.maxScore)) && Number(sec.maxScore) > 0
+                      ? Number(sec.maxScore)
+                      : 0,
+                }))
+            : [],
+          summaryNote: typeof m.summaryNote === 'string' ? m.summaryNote : '',
+          createdAt: m.createdAt || new Date().toISOString(),
+          updatedAt: m.updatedAt || m.createdAt || new Date().toISOString(),
+        }))
+        .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || ''))
+    : [];
+
+  const lags = Array.isArray(raw.lags)
+    ? raw.lags
+        .filter((l) => l && typeof l.id === 'string' && typeof l.note === 'string')
+        .map((l) => ({
+          id: l.id,
+          mockId: l.mockId || null,
+          subjectId: subjectIds.has(l.subjectId) ? l.subjectId : subjects[0].id,
+          lagType: ['concept', 'time', 'silly', 'guessing', 'reading', 'skipped'].includes(l.lagType)
+            ? l.lagType
+            : 'concept',
+          topic: typeof l.topic === 'string' ? l.topic.trim() : '',
+          note: l.note.trim(),
+          marksLost:
+            l.marksLost !== null && l.marksLost !== '' && Number.isFinite(Number(l.marksLost))
+              ? Math.max(0, Number(l.marksLost))
+              : 0,
+          resolved: Boolean(l.resolved),
+          resolvedAt: l.resolvedAt || null,
+          date: typeof l.date === 'string' ? l.date : '',
+          createdAt: l.createdAt || new Date().toISOString(),
+          updatedAt: l.updatedAt || l.createdAt || new Date().toISOString(),
+        }))
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
     : [];
 
   const settings = {
@@ -135,6 +206,8 @@ export function normalizeState(raw) {
       : 0,
     exams,
     tasks,
+    mocks,
+    lags,
     settings,
     settingsUpdatedAt: Number.isFinite(Number(raw.settingsUpdatedAt))
       ? Number(raw.settingsUpdatedAt)
@@ -228,6 +301,8 @@ export function buildExportPayload(state) {
       active_timer: state.active_timer,
       exams: state.exams,
       tasks: state.tasks,
+      mocks: state.mocks || [],
+      lags: state.lags || [],
       settings: state.settings,
     },
   };
@@ -243,7 +318,9 @@ export function parseImportedJson(jsonText) {
     Array.isArray(candidate.subjects) ||
     Array.isArray(candidate.study_sessions) ||
     Array.isArray(candidate.exams) ||
-    Array.isArray(candidate.tasks);
+    Array.isArray(candidate.tasks) ||
+    Array.isArray(candidate.mocks) ||
+    Array.isArray(candidate.lags);
   if (!hasKnownKey) {
     throw new Error('No study tracker data found in this JSON file.');
   }
@@ -268,6 +345,8 @@ export function mergeStates(current, incoming) {
     ),
     exams: mergeById(current.exams, incoming.exams),
     tasks: mergeById(current.tasks, incoming.tasks),
+    mocks: mergeById(current.mocks || [], incoming.mocks || []),
+    lags: mergeById(current.lags || [], incoming.lags || []),
     settings: { ...current.settings, ...incoming.settings },
     active_timer: current.active_timer || incoming.active_timer,
     updatedAt: new Date().toISOString(),

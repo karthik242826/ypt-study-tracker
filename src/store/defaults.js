@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const SUBJECT_COLORS = [
   { name: 'Blue', hex: '#3b82f6' },
@@ -13,6 +13,28 @@ export const SUBJECT_COLORS = [
   { name: 'Indigo', hex: '#6366f1' },
   { name: 'Teal', hex: '#14b8a6' },
   { name: 'Rose', hex: '#f43f5e' },
+];
+
+export const LAG_TYPES = [
+  { id: 'concept', label: 'Concept Gap', color: '#ef4444' },
+  { id: 'time', label: 'Time Management', color: '#f59e0b' },
+  { id: 'silly', label: 'Silly Mistake', color: '#ec4899' },
+  { id: 'guessing', label: 'Guessing / Neg', color: '#8b5cf6' },
+  { id: 'reading', label: 'Reading Error', color: '#3b82f6' },
+  { id: 'skipped', label: 'Skipped / Panic', color: '#06b6d4' },
+];
+
+export const EXAM_CATEGORIES = [
+  'IBPS SO IT Officer',
+  'IBPS PO',
+  'SBI PO',
+  'IBPS Clerk',
+  'SBI Clerk',
+  'RRB PO / SO',
+  'RBI Grade B',
+  'Sectional Mock',
+  'Topic Test',
+  'Other',
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -89,6 +111,8 @@ export function createInitialState() {
     active_timer: null,
     exams: [],
     tasks: [],
+    mocks: [],
+    lags: [],
     settings: { ...DEFAULT_SETTINGS },
     updatedAt: new Date().toISOString(),
   };

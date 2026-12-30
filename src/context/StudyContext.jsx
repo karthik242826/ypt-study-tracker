@@ -759,6 +759,211 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
     }));
   }, []);
 
+  // Mock Tests CRUD
+  const addMock = useCallback(
+    (payload) => {
+      const id = generateId('mock');
+      const nowIso = new Date().toISOString();
+      const record = {
+        id,
+        title: (payload.title || '').trim(),
+        examCategory: payload.examCategory || 'IBPS SO IT Officer',
+        date: payload.date || getDateKey(),
+        platform: (payload.platform || '').trim(),
+        score: Number(payload.score) || 0,
+        maxScore: Math.max(1, Number(payload.maxScore) || 100),
+        percentile:
+          payload.percentile !== '' && payload.percentile !== null && payload.percentile !== undefined
+            ? Number(payload.percentile)
+            : null,
+        accuracy:
+          payload.accuracy !== '' && payload.accuracy !== null && payload.accuracy !== undefined
+            ? Number(payload.accuracy)
+            : null,
+        attempted:
+          payload.attempted !== '' && payload.attempted !== null && payload.attempted !== undefined
+            ? Math.max(0, Number(payload.attempted))
+            : null,
+        correct:
+          payload.correct !== '' && payload.correct !== null && payload.correct !== undefined
+            ? Math.max(0, Number(payload.correct))
+            : null,
+        wrong:
+          payload.wrong !== '' && payload.wrong !== null && payload.wrong !== undefined
+            ? Math.max(0, Number(payload.wrong))
+            : null,
+        timeTakenMin:
+          payload.timeTakenMin !== '' && payload.timeTakenMin !== null && payload.timeTakenMin !== undefined
+            ? Number(payload.timeTakenMin)
+            : null,
+        sections: Array.isArray(payload.sections)
+          ? payload.sections.filter((sec) => Number(sec.maxScore) > 0)
+          : [],
+        summaryNote: (payload.summaryNote || '').trim(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setState((prev) => ({
+        ...prev,
+        mocks: [...(prev.mocks || []), record].sort(
+          (a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || '')
+        ),
+      }));
+      showToast(`Logged mock "${record.title}"`, 'success');
+      return id;
+    },
+    [showToast]
+  );
+
+  const updateMock = useCallback(
+    (id, patch) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        mocks: (prev.mocks || [])
+          .map((m) =>
+            m.id === id
+              ? {
+                  ...m,
+                  ...patch,
+                  title: (patch.title ?? m.title).trim(),
+                  platform: (patch.platform ?? m.platform ?? '').trim(),
+                  summaryNote: (patch.summaryNote ?? m.summaryNote ?? '').trim(),
+                  score: patch.score !== undefined ? Number(patch.score) || 0 : m.score,
+                  maxScore:
+                    patch.maxScore !== undefined ? Math.max(1, Number(patch.maxScore) || 100) : m.maxScore,
+                  percentile:
+                    patch.percentile === '' || patch.percentile === null
+                      ? null
+                      : patch.percentile !== undefined
+                      ? Number(patch.percentile)
+                      : m.percentile,
+                  accuracy:
+                    patch.accuracy === '' || patch.accuracy === null
+                      ? null
+                      : patch.accuracy !== undefined
+                      ? Number(patch.accuracy)
+                      : m.accuracy,
+                  sections:
+                    patch.sections !== undefined
+                      ? patch.sections.filter((sec) => Number(sec.maxScore) > 0)
+                      : m.sections,
+                  updatedAt: nowIso,
+                }
+              : m
+          )
+          .sort(
+            (a, b) => (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || '')
+          ),
+      }));
+      showToast('Mock updated', 'success');
+    },
+    [showToast]
+  );
+
+  const deleteMock = useCallback(
+    (id) => {
+      const ts = Date.now();
+      setState((prev) => {
+        const nextTombstones = { ...(prev.tombstones || {}), [`mocks:${id}`]: ts };
+        // Detach or keep lag notes associated with mock (keep lag notes so lessons aren't lost!)
+        const nextLags = (prev.lags || []).map((l) =>
+          l.mockId === id ? { ...l, mockId: null, updatedAt: new Date(ts).toISOString() } : l
+        );
+        return {
+          ...prev,
+          mocks: (prev.mocks || []).filter((m) => m.id !== id),
+          lags: nextLags,
+          tombstones: nextTombstones,
+        };
+      });
+      showToast('Mock deleted (lag notes kept)', 'info');
+    },
+    [showToast]
+  );
+
+  // Lags / Mistakes Notes CRUD
+  const addLag = useCallback(
+    (payload) => {
+      const id = generateId('lag');
+      const nowIso = new Date().toISOString();
+      const record = {
+        id,
+        mockId: payload.mockId || null,
+        subjectId: payload.subjectId,
+        lagType: payload.lagType || 'concept',
+        topic: (payload.topic || '').trim(),
+        note: (payload.note || '').trim(),
+        marksLost:
+          payload.marksLost !== '' && payload.marksLost !== null && payload.marksLost !== undefined
+            ? Math.max(0, Number(payload.marksLost) || 0)
+            : 0,
+        resolved: false,
+        resolvedAt: null,
+        date: payload.date || getDateKey(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setState((prev) => ({
+        ...prev,
+        lags: [record, ...(prev.lags || [])],
+      }));
+      showToast('Lag note saved', 'success');
+      return id;
+    },
+    [showToast]
+  );
+
+  const updateLag = useCallback(
+    (id, patch) => {
+      setState((prev) => ({
+        ...prev,
+        lags: (prev.lags || []).map((l) =>
+          l.id === id
+            ? {
+                ...l,
+                ...patch,
+                topic: (patch.topic ?? l.topic ?? '').trim(),
+                note: (patch.note ?? l.note).trim(),
+                marksLost:
+                  patch.marksLost !== undefined
+                    ? Math.max(0, Number(patch.marksLost) || 0)
+                    : l.marksLost,
+                updatedAt: new Date().toISOString(),
+              }
+            : l
+        ),
+      }));
+      showToast('Lag note updated', 'success');
+    },
+    [showToast]
+  );
+
+  const toggleLagResolved = useCallback((id) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      lags: (prev.lags || []).map((l) =>
+        l.id === id
+          ? {
+              ...l,
+              resolved: !l.resolved,
+              resolvedAt: !l.resolved ? nowIso : null,
+              updatedAt: nowIso,
+            }
+          : l
+      ),
+    }));
+  }, []);
+
+  const deleteLag = useCallback((id) => {
+    setState((prev) => ({
+      ...prev,
+      lags: (prev.lags || []).filter((l) => l.id !== id),
+      tombstones: { ...(prev.tombstones || {}), [`lags:${id}`]: Date.now() },
+    }));
+  }, []);
+
   // Settings
   const updateSettings = useCallback((patch) => {
     setState((prev) => ({
@@ -928,6 +1133,8 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
     activeElapsedMs,
     exams: state.exams,
     tasks: state.tasks,
+    mocks: state.mocks || [],
+    lags: state.lags || [],
     settings: state.settings,
     subjectMap,
     now,
@@ -961,6 +1168,13 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
     toggleTask,
     updateTask,
     deleteTask,
+    addMock,
+    updateMock,
+    deleteMock,
+    addLag,
+    updateLag,
+    toggleLagResolved,
+    deleteLag,
     updateSettings,
     exportJson,
     importJson,
