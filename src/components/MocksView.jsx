@@ -13,6 +13,7 @@ import {
   BarChart3,
   NotebookPen,
   Sparkles,
+  FileDown,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -31,6 +32,7 @@ import { LAG_TYPES } from '../store/defaults';
 import { formatReadableDate, hexToRgba } from '../utils/time';
 import MockTestModal from './MockTestModal';
 import LagNoteModal from './LagNoteModal';
+import MonthlyReportModal from './MonthlyReportModal';
 
 const LAG_MAP = Object.fromEntries(LAG_TYPES.map((l) => [l.id, l]));
 
@@ -40,6 +42,7 @@ export default function MocksView() {
   const [section, setSection] = useState('mocks'); // 'mocks' | 'lags' | 'analytics'
   const [mockModal, setMockModal] = useState({ open: false, mock: null });
   const [lagModal, setLagModal] = useState({ open: false, lag: null, defaultMockId: '' });
+  const [reportOpen, setReportOpen] = useState(false);
 
   // Lag filters
   const [lagStatusFilter, setLagStatusFilter] = useState('open'); // 'all' | 'open' | 'resolved'
@@ -172,7 +175,15 @@ export default function MocksView() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            onClick={() => setReportOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.1] text-slate-100 transition cursor-pointer"
+            title="Preview & download finalized monthly PDF"
+          >
+            <FileDown className="w-3.5 h-3.5 text-blue-400" />
+            PDF
+          </button>
           <button
             onClick={() => setLagModal({ open: true, lag: null, defaultMockId: '' })}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 transition cursor-pointer"
@@ -801,6 +812,14 @@ export default function MocksView() {
           lag={lagModal.lag}
           defaultMockId={lagModal.defaultMockId}
           onClose={() => setLagModal({ open: false, lag: null, defaultMockId: '' })}
+        />
+      )}
+
+      {reportOpen && (
+        <MonthlyReportModal
+          initialYear={new Date().getFullYear()}
+          initialMonth={new Date().getMonth()}
+          onClose={() => setReportOpen(false)}
         />
       )}
     </div>

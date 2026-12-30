@@ -20,8 +20,9 @@ import {
 import { formatCompactDuration, hexToRgba } from '../utils/time';
 
 export default function MonthlyReportModal({ initialYear, initialMonth, onClose }) {
-  const { subjects, sessions, activeTimer, now, settings, showToast } = useStudy();
+  const { subjects, sessions, mocks, lags, activeTimer, now, settings, showToast } = useStudy();
   const [view, setView] = useState({ year: initialYear, month: initialMonth });
+  const [pdfMode, setPdfMode] = useState('finalized'); // 'finalized' | 'full'
   const [downloading, setDownloading] = useState(false);
 
   const report = useMemo(
@@ -31,11 +32,13 @@ export default function MonthlyReportModal({ initialYear, initialMonth, onClose 
         monthIndex: view.month,
         subjects,
         sessions,
+        mocks,
+        lags,
         activeTimer,
         now,
         dailyGoalMinutes: settings.dailyGoalMinutes,
       }),
-    [view, subjects, sessions, activeTimer, now, settings.dailyGoalMinutes]
+    [view, subjects, sessions, mocks, lags, activeTimer, now, settings.dailyGoalMinutes]
   );
 
   const shiftMonth = (delta) => {
@@ -48,8 +51,11 @@ export default function MonthlyReportModal({ initialYear, initialMonth, onClose 
   const handleDownload = async () => {
     setDownloading(true);
     try {
-      await downloadMonthlyReportPdf(report);
-      showToast(`Downloaded ${report.monthTitle} PDF report`, 'success');
+      await downloadMonthlyReportPdf(report, { mode: pdfMode });
+      showToast(
+        `Downloaded ${pdfMode === 'finalized' ? 'finalized' : 'full'} ${report.monthTitle} PDF`,
+        'success'
+      );
     } catch (err) {
       console.error('PDF export failed:', err);
       showToast(err?.message || 'Could not generate PDF report', 'error');
@@ -57,6 +63,8 @@ export default function MonthlyReportModal({ initialYear, initialMonth, onClose 
       setDownloading(false);
     }
   };
+
+  const displayLogRows = pdfMode === 'finalized' ? report.activeDailyRows : report.dailyRows;
 
   return (
     <div
@@ -307,13 +315,131 @@ export default function MonthlyReportModal({ initialYear, initialMonth, onClose 
             </div>
           </div>
 
+          {/* Finalized Mocks & Lags Summary */}
+          {(report.mocksSummary.count > 0 || report.lagsSummary.total > 0) && (
+            <div className="rounded-2xl bg-gradient-to-br from-pink-500/[0.06] to-amber-500/[0.04] border border-pink-500/20 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-pink-300">
+                  Finalized Mocks &amp; Lags Summary
+                </h4>
+                <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                  {report.mocksSummary.count} mock{report.mocksSummary.count !== 1 ? 's' : ''} •{' '}
+                  {report.lagsSummary.openCount} open / {report.lagsSummary.resolvedCount} fixed lags
+                  {report.lagsSummary.totalMarksLost > 0
+                    ? ` • -${report.lagsSummary.totalMarksLost}m`
+                    : ''}
+                </span>
+              </div>
+
+              {report.mocksSummary.count > 0 && (
+                <div className="overflow-x-auto rounded-xl border border-white/[0.06] bg-black/20">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="text-[9px] uppercase tracking-wider text-slate-500 border-b border-white/[0.06]">
+                        <th className="text-left px-3 py-1.5 font-semibold">Date</th>
+                        <th className="text-left px-2 py-1.5 font-semibold">Mock Test</th>
+                        <th className="text-right px-2 py-1.5 font-semibold">Score</th>
+                        <th className="text-right px-2 py-1.5 font-semibold">%</th>
+                        <th className="text-right px-3 py-1.5 font-semibold">%ile</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.04]">
+                      {report.mocksSummary.rows.map((m) => (
+                        <tr key={m.id}>
+                          <td className="px-3 py-1.5 font-mono text-slate-400 whitespace-nowrap">
+                            {m.date.slice(5)}
+                          </td>
+                          <td className="px-2 py-1.5 text-slate-100 font-medium max-w-[180px] truncate">
+                            {m.title}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono font-bold text-white whitespace-nowrap tabular-nums">
+                            {m.scoreLabel}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono text-pink-300 tabular-nums">
+                            {m.pct}%
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono text-emerald-300 tabular-nums">
+                            {m.percentile !== null && m.percentile !== undefined ? m.percentile : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {report.lagsSummary.topLagTypes.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {report.lagsSummary.topLagTypes.map((lt) => (
+                    <span
+                      key={lt.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-semibold border"
+                      style={{
+                        backgroundColor: hexToRgba(lt.color, 0.14),
+                        borderColor: hexToRgba(lt.color, 0.35),
+                        color: lt.color,
+                      }}
+                    >
+                      {lt.label}: {lt.count}
+                      {lt.marksLost > 0 ? ` (-${lt.marksLost.toFixed(1)}m)` : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {report.lagsSummary.notes.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  {report.lagsSummary.notes.slice(0, 6).map((n) => (
+                    <div
+                      key={n.id}
+                      className="flex items-start justify-between gap-2 text-[11px] bg-white/[0.03] rounded-lg px-2.5 py-1.5"
+                    >
+                      <span className="text-slate-200 leading-snug">
+                        <strong style={{ color: n.subjectColor }}>{n.subject}</strong>
+                        {n.topic ? ` • ${n.topic}` : ''}: {n.note}
+                      </span>
+                      <span
+                        className={`shrink-0 text-[10px] font-semibold ${
+                          n.resolved ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {n.resolved ? 'Fixed' : n.marksLost > 0 ? `-${n.marksLost}m` : 'Open'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Complete Daily Log */}
           <div className="rounded-2xl bg-white/[0.025] border border-white/[0.07] overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between">
+            <div className="px-4 py-2.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Daily Log ({report.totalDaysInMonth} days)
+                {pdfMode === 'finalized'
+                  ? `Active Days Log (${displayLogRows.length} days)`
+                  : `Full Month Log (${displayLogRows.length} days)`}
               </span>
-              <span className="text-[10px] text-slate-500">Included on Page 2 of PDF</span>
+              <div className="flex items-center p-0.5 rounded-lg bg-white/[0.05] border border-white/[0.07] text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setPdfMode('finalized')}
+                  className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
+                    pdfMode === 'finalized' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Finalized
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPdfMode('full')}
+                  className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
+                    pdfMode === 'full' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Full Month
+                </button>
+              </div>
             </div>
             <div className="overflow-x-auto max-h-64 overflow-y-auto">
               <table className="w-full text-xs">
@@ -326,7 +452,14 @@ export default function MonthlyReportModal({ initialYear, initialMonth, onClose 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.04]">
-                  {report.dailyRows.map((d) => (
+                  {displayLogRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-6 text-center text-xs text-slate-500">
+                        No active study days recorded for this month yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    displayLogRows.map((d) => (
                     <tr key={d.dateKey} className="hover:bg-white/[0.02]">
                       <td className="px-3 py-1.5 font-mono text-slate-300 whitespace-nowrap">
                         {d.dateKey.slice(5)}{' '}
@@ -352,7 +485,8 @@ export default function MonthlyReportModal({ initialYear, initialMonth, onClose 
                         </span>
                       </td>
                     </tr>
-                  ))}
+                  ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -362,7 +496,10 @@ export default function MonthlyReportModal({ initialYear, initialMonth, onClose 
         {/* Sticky Footer Download Action */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-white/[0.08] bg-[#0d1019] safe-bottom">
           <div className="text-[11px] text-slate-400 hidden sm:block">
-            Exports <code className="text-slate-300">ypt-monthly-report-{report.monthKey}.pdf</code> (A4, multi-page)
+            Exports{' '}
+            <code className="text-slate-300">
+              ypt-monthly-report-{report.monthKey}-{pdfMode}.pdf
+            </code>
           </div>
           <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
             <button

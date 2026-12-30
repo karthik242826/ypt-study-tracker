@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ypt-banking-it-v4';
+const CACHE_NAME = 'ypt-banking-it-v5';
 const SHELL_FILES = [
   './',
   './index.html',
