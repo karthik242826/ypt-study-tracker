@@ -12,8 +12,23 @@ import {
   buildExportPayload,
   localStorageAdapter,
   mergeStates,
+  normalizeState,
   parseImportedJson,
 } from '../store/storageAdapter';
+import {
+  clearSyncMetadata,
+  consumePairCodeFromUrl,
+  generateSyncCode,
+  getSavedRevision,
+  getSavedSyncCode,
+  isSyncDirty,
+  normalizeSyncCode,
+  pullSyncVault,
+  pushSyncVault,
+  saveRevision,
+  saveSyncCode,
+  setSyncDirty,
+} from '../store/deviceSync';
 import {
   clipSessionToDate,
   generateId,
@@ -34,16 +49,267 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
 
+  // Zero-login Device Sync state (Phone <-> Laptop via private Sync Code)
+  const [syncCode, setSyncCode] = useState(() => {
+    const fromUrl = consumePairCodeFromUrl();
+    if (fromUrl) {
+      saveSyncCode(fromUrl);
+      return fromUrl;
+    }
+    return getSavedSyncCode();
+  });
+  const [syncStatus, setSyncStatus] = useState(() => (getSavedSyncCode() ? 'syncing' : 'off'));
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [syncError, setSyncError] = useState('');
+
+  const stateRef = useRef(state);
+  const syncCodeRef = useRef(syncCode);
+  const skipNextPushRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+  const pushDebounceRef = useRef(null);
+  const pendingResetRef = useRef(false);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    syncCodeRef.current = syncCode;
+  }, [syncCode]);
+
   const showToast = useCallback((message, tone = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ message, tone, id: Date.now() });
     toastTimerRef.current = setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // Persist every state change immediately to localStorage
+  // Persist every state change immediately to localStorage & queue cloud sync if paired
   useEffect(() => {
     storageAdapter.save(state);
+
+    if (!syncCodeRef.current) return;
+    if (skipNextPushRef.current) {
+      skipNextPushRef.current = false;
+      return;
+    }
+
+    setSyncDirty(true);
+    if (!navigator.onLine) {
+      setSyncStatus('offline');
+      return;
+    }
+
+    if (pushDebounceRef.current) clearTimeout(pushDebounceRef.current);
+    pushDebounceRef.current = setTimeout(() => {
+      pushNowRef.current?.();
+    }, 350);
+
+    return () => {
+      if (pushDebounceRef.current) clearTimeout(pushDebounceRef.current);
+    };
   }, [state, storageAdapter]);
+
+  const applyRemotePayload = useCallback((payload, revision) => {
+    if (!payload || typeof payload !== 'object') return;
+    const normalized = normalizeState(payload);
+    skipNextPushRef.current = true;
+    setState(normalized);
+    stateRef.current = normalized;
+    saveRevision(revision);
+    setSyncDirty(false);
+    setLastSyncedAt(Date.now());
+    setSyncStatus('synced');
+    setSyncError('');
+  }, []);
+
+  const pushNow = useCallback(
+    async (overrideCode = null, { reset = false } = {}) => {
+      const activeCode = normalizeSyncCode(overrideCode || syncCodeRef.current);
+      if (!activeCode || syncInFlightRef.current) return;
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      setSyncStatus('syncing');
+      setSyncError('');
+      try {
+        const res = await pushSyncVault(activeCode, stateRef.current, { reset });
+        pendingResetRef.current = false;
+        applyRemotePayload(res.payload, res.revision);
+      } catch (err) {
+        console.error('Device sync push failed:', err);
+        setSyncDirty(true);
+        setSyncError(err?.message || 'Sync failed');
+        setSyncStatus(navigator.onLine ? 'error' : 'offline');
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [applyRemotePayload]
+  );
+
+  const pushNowRef = useRef(pushNow);
+  useEffect(() => {
+    pushNowRef.current = pushNow;
+  }, [pushNow]);
+
+  const pullNow = useCallback(
+    async (overrideCode = null, { forceFull = false } = {}) => {
+      const activeCode = normalizeSyncCode(overrideCode || syncCodeRef.current);
+      if (!activeCode || syncInFlightRef.current) return;
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      setSyncStatus((prev) => (prev === 'synced' ? prev : 'syncing'));
+      setSyncError('');
+      try {
+        const sinceRev = forceFull ? null : getSavedRevision();
+        const res = await pullSyncVault(activeCode, sinceRev);
+
+        if (!res.exists) {
+          // New vault on server — push local data up right away
+          const pushed = await pushSyncVault(activeCode, stateRef.current);
+          applyRemotePayload(pushed.payload, pushed.revision);
+          return;
+        }
+
+        if (res.unchanged) {
+          setSyncStatus('synced');
+          setLastSyncedAt((prev) => prev || Date.now());
+          return;
+        }
+
+        applyRemotePayload(res.payload, res.revision);
+      } catch (err) {
+        console.error('Device sync pull failed:', err);
+        setSyncError(err?.message || 'Could not pull latest data');
+        setSyncStatus(navigator.onLine ? 'error' : 'offline');
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [applyRemotePayload]
+  );
+
+  const syncNow = useCallback(async () => {
+    if (!syncCodeRef.current) return;
+    if (isSyncDirty() || pendingResetRef.current) {
+      await pushNow(syncCodeRef.current, { reset: pendingResetRef.current });
+    } else {
+      await pullNow(syncCodeRef.current, { forceFull: false });
+    }
+  }, [pushNow, pullNow]);
+
+  const enableNewSync = useCallback(async () => {
+    const newCode = generateSyncCode();
+    saveSyncCode(newCode);
+    saveRevision(0);
+    setSyncCode(newCode);
+    syncCodeRef.current = newCode;
+    setSyncStatus('syncing');
+    setSyncError('');
+    try {
+      const res = await pushSyncVault(newCode, stateRef.current);
+      applyRemotePayload(res.payload, res.revision);
+      showToast('Sync enabled! Open the Pair Link on your other device.', 'success');
+    } catch (err) {
+      setSyncDirty(true);
+      setSyncError(err?.message || 'Could not start sync');
+      setSyncStatus('error');
+      throw err;
+    }
+  }, [applyRemotePayload, showToast]);
+
+  const connectSyncCode = useCallback(
+    async (rawCode) => {
+      const code = normalizeSyncCode(rawCode);
+      saveSyncCode(code);
+      saveRevision(0);
+      setSyncCode(code);
+      syncCodeRef.current = code;
+      setSyncStatus('syncing');
+      setSyncError('');
+      try {
+        // Merge this device's data with the vault on the server
+        const res = await pushSyncVault(code, stateRef.current);
+        applyRemotePayload(res.payload, res.revision);
+        showToast('Devices linked & synced!', 'success');
+      } catch (err) {
+        setSyncError(err?.message || 'Failed to connect');
+        setSyncStatus('error');
+        throw err;
+      }
+    },
+    [applyRemotePayload, showToast]
+  );
+
+  const disconnectSync = useCallback(() => {
+    if (pushDebounceRef.current) clearTimeout(pushDebounceRef.current);
+    clearSyncMetadata();
+    setSyncCode('');
+    syncCodeRef.current = '';
+    setSyncStatus('off');
+    setSyncError('');
+    setLastSyncedAt(null);
+    showToast('Sync disconnected — local data kept safely', 'info');
+  }, [showToast]);
+
+  // Initial sync + periodic background check (every 10s when tab visible) + wake-up & online sync
+  useEffect(() => {
+    if (!syncCode) {
+      setSyncStatus('off');
+      return;
+    }
+
+    // On boot (or after opening a ?sync= pair link), push dirty edits or merge on first connect
+    if (isSyncDirty() || getSavedRevision() === 0) {
+      pushNow(syncCode);
+    } else {
+      pullNow(syncCode, { forceFull: false });
+    }
+
+    const onWake = () => {
+      if (document.visibilityState === 'visible') {
+        if (isSyncDirty()) {
+          pushNow(syncCode);
+        } else {
+          pullNow(syncCode, { forceFull: false });
+        }
+      }
+    };
+    const onOnline = () => {
+      if (isSyncDirty()) {
+        pushNow(syncCode);
+      } else {
+        pullNow(syncCode, { forceFull: false });
+      }
+    };
+    const onOffline = () => setSyncStatus('offline');
+
+    window.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    const pollId = setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine && !isSyncDirty()) {
+        pullNow(syncCode, { forceFull: false });
+      }
+    }, 10000);
+
+    return () => {
+      clearInterval(pollId);
+      window.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [syncCode, pushNow, pullNow]);
 
   // High-accuracy timer refresh loop + immediate wake-up sync
   useEffect(() => {
@@ -150,6 +416,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
           ...prev,
           study_sessions: nextSessions,
           active_timer: null,
+          activeTimerUpdatedAt: endTime,
         };
       });
       if (!options.keepFocusOpen) {
@@ -185,6 +452,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
             ...prev,
             study_sessions: nextSessions,
             active_timer: null,
+            activeTimerUpdatedAt: startTime,
           };
         }
 
@@ -200,6 +468,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
         return {
           ...prev,
           study_sessions: nextSessions,
+          activeTimerUpdatedAt: startTime,
           active_timer: {
             subjectId,
             activeStartTime: startTime,
@@ -225,6 +494,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
       if (!prev.active_timer) return prev;
       return {
         ...prev,
+        activeTimerUpdatedAt: Date.now(),
         active_timer: {
           ...prev.active_timer,
           ...patch,
@@ -250,6 +520,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
             targetMinutesPerDay: Math.max(0, Number(targetMinutesPerDay) || 60),
             sortOrder: prev.subjects.length,
             createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
           },
         ],
       }));
@@ -270,6 +541,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
                 ...patch,
                 name: (patch.name ?? s.name).trim(),
                 shortName: (patch.shortName ?? patch.name ?? s.shortName).trim().slice(0, 14),
+                updatedAt: new Date().toISOString(),
               }
             : s
         ),
@@ -285,12 +557,22 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
         if (prev.subjects.length <= 1) return prev;
         const remaining = prev.subjects.filter((s) => s.id !== id);
         const isActive = prev.active_timer?.subjectId === id;
+        const ts = Date.now();
+        const nextTombstones = { ...(prev.tombstones || {}), [`subjects:${id}`]: ts };
+        for (const sess of prev.study_sessions) {
+          if (sess.subjectId === id) nextTombstones[`study_sessions:${sess.id}`] = ts;
+        }
+        for (const task of prev.tasks) {
+          if (task.subjectId === id) nextTombstones[`tasks:${task.id}`] = ts;
+        }
         return {
           ...prev,
           subjects: remaining,
           active_timer: isActive ? null : prev.active_timer,
+          ...(isActive ? { activeTimerUpdatedAt: ts } : {}),
           study_sessions: prev.study_sessions.filter((sess) => sess.subjectId !== id),
           tasks: prev.tasks.filter((task) => task.subjectId !== id),
+          tombstones: nextTombstones,
         };
       });
       showToast('Subject removed', 'info');
@@ -351,6 +633,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
                   durationMs: endTime - startTime,
                   dateKey: getDateKey(startTime),
                   note: note !== undefined ? note.trim() : s.note,
+                  updatedAt: new Date().toISOString(),
                 }
               : s
           )
@@ -367,6 +650,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
       setState((prev) => ({
         ...prev,
         study_sessions: prev.study_sessions.filter((s) => s.id !== id),
+        tombstones: { ...(prev.tombstones || {}), [`study_sessions:${id}`]: Date.now() },
       }));
       showToast('Session deleted', 'info');
     },
@@ -380,7 +664,16 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
         ...prev,
         exams: [
           ...prev.exams,
-          { id: generateId('exam'), name: name.trim(), subtitle: subtitle.trim(), date, color, pinned },
+          {
+            id: generateId('exam'),
+            name: name.trim(),
+            subtitle: subtitle.trim(),
+            date,
+            color,
+            pinned,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
         ],
       }));
       showToast(`Added exam "${name.trim()}"`, 'success');
@@ -391,7 +684,9 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
   const updateExam = useCallback((id, patch) => {
     setState((prev) => ({
       ...prev,
-      exams: prev.exams.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+      exams: prev.exams.map((e) =>
+        e.id === id ? { ...e, ...patch, updatedAt: new Date().toISOString() } : e
+      ),
     }));
   }, []);
 
@@ -400,6 +695,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
       setState((prev) => ({
         ...prev,
         exams: prev.exams.filter((e) => e.id !== id),
+        tombstones: { ...(prev.tombstones || {}), [`exams:${id}`]: Date.now() },
       }));
       showToast('Exam removed', 'info');
     },
@@ -419,6 +715,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
             priority,
             completed: false,
             createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
             completedAt: null,
           },
           ...prev.tasks,
@@ -438,6 +735,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
               ...t,
               completed: !t.completed,
               completedAt: !t.completed ? new Date().toISOString() : null,
+              updatedAt: new Date().toISOString(),
             }
           : t
       ),
@@ -447,7 +745,9 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
   const updateTask = useCallback((id, patch) => {
     setState((prev) => ({
       ...prev,
-      tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+      tasks: prev.tasks.map((t) =>
+        t.id === id ? { ...t, ...patch, updatedAt: new Date().toISOString() } : t
+      ),
     }));
   }, []);
 
@@ -455,6 +755,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
     setState((prev) => ({
       ...prev,
       tasks: prev.tasks.filter((t) => t.id !== id),
+      tombstones: { ...(prev.tombstones || {}), [`tasks:${id}`]: Date.now() },
     }));
   }, []);
 
@@ -463,6 +764,7 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
     setState((prev) => ({
       ...prev,
       settings: { ...prev.settings, ...patch },
+      settingsUpdatedAt: Date.now(),
     }));
   }, []);
 
@@ -496,8 +798,19 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
 
   const resetAllData = useCallback(() => {
     storageAdapter.clear();
-    setState(createInitialState());
+    const fresh = {
+      ...createInitialState(),
+      activeTimerUpdatedAt: Date.now(),
+      settingsUpdatedAt: Date.now(),
+    };
+    setState(fresh);
+    stateRef.current = fresh;
     setFocusOpen(false);
+    if (syncCodeRef.current) {
+      pendingResetRef.current = true;
+      setSyncDirty(true);
+      pushNowRef.current?.(syncCodeRef.current, { reset: true });
+    }
     showToast('All data reset to defaults', 'info');
   }, [storageAdapter, showToast]);
 
@@ -652,6 +965,15 @@ export function StudyProvider({ children, storageAdapter = localStorageAdapter }
     exportJson,
     importJson,
     resetAllData,
+    // Device Sync (Phone <-> Laptop)
+    syncCode,
+    syncStatus,
+    lastSyncedAt,
+    syncError,
+    enableNewSync,
+    connectSyncCode,
+    disconnectSync,
+    syncNow,
   };
 
   return <StudyContext.Provider value={value}>{children}</StudyContext.Provider>;

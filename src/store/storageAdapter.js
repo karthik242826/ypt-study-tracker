@@ -130,9 +130,19 @@ export function normalizeState(raw) {
     subjects,
     study_sessions,
     active_timer,
+    activeTimerUpdatedAt: Number.isFinite(Number(raw.activeTimerUpdatedAt))
+      ? Number(raw.activeTimerUpdatedAt)
+      : 0,
     exams,
     tasks,
     settings,
+    settingsUpdatedAt: Number.isFinite(Number(raw.settingsUpdatedAt))
+      ? Number(raw.settingsUpdatedAt)
+      : 0,
+    tombstones:
+      raw.tombstones && typeof raw.tombstones === 'object' && !Array.isArray(raw.tombstones)
+        ? raw.tombstones
+        : {},
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };
 }

@@ -6,6 +6,9 @@ import {
   BarChart3,
   Target,
   Database,
+  Smartphone,
+  Cloud,
+  CloudOff,
   Pause,
   Maximize2,
   Flame,
@@ -20,7 +23,7 @@ const NAV_ITEMS = [
   { id: 'exams', path: '/exams', label: 'Exams & Tasks', shortLabel: 'Exams', icon: Target },
 ];
 
-export default function AppShell({ children, onOpenBackup }) {
+export default function AppShell({ children, onOpenBackup, onOpenSync }) {
   const { pathname } = useLocation();
   const {
     activeTimer,
@@ -32,6 +35,8 @@ export default function AppShell({ children, onOpenBackup }) {
     settings,
     dailyTotalsMap,
     todayKey,
+    syncCode,
+    syncStatus,
   } = useStudy();
 
   const currentPage =
@@ -201,6 +206,39 @@ export default function AppShell({ children, onOpenBackup }) {
           </div>
         </div>
 
+        {/* Device Sync button */}
+        <button
+          onClick={onOpenSync}
+          className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 mb-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white bg-blue-500/[0.08] hover:bg-blue-500/[0.14] border border-blue-500/20 transition cursor-pointer"
+        >
+          <span className="flex items-center gap-2.5">
+            {syncCode ? (
+              syncStatus === 'offline' || syncStatus === 'error' ? (
+                <CloudOff className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Cloud className="w-4 h-4 text-emerald-400" />
+              )
+            ) : (
+              <Smartphone className="w-4 h-4 text-blue-400" />
+            )}
+            <span>{syncCode ? 'Devices Synced' : 'Sync Phone & Laptop'}</span>
+          </span>
+          {syncCode && (
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                syncStatus === 'synced'
+                  ? 'bg-emerald-400'
+                  : syncStatus === 'syncing'
+                  ? 'bg-blue-400 animate-pulse'
+                  : syncStatus === 'offline'
+                  ? 'bg-amber-400'
+                  : 'bg-red-400'
+              }`}
+              title={`Sync status: ${syncStatus}`}
+            />
+          )}
+        </button>
+
         {/* Backup & Settings button */}
         <button
           onClick={onOpenBackup}
@@ -240,6 +278,21 @@ export default function AppShell({ children, onOpenBackup }) {
                   {streak}d
                 </div>
               )}
+              <button
+                onClick={onOpenSync}
+                className="relative p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.07] text-slate-300 cursor-pointer"
+                aria-label="Sync Phone and Laptop"
+              >
+                {syncCode ? (
+                  syncStatus === 'offline' || syncStatus === 'error' ? (
+                    <CloudOff className="w-4 h-4 text-amber-400" />
+                  ) : (
+                    <Cloud className="w-4 h-4 text-emerald-400" />
+                  )
+                ) : (
+                  <Smartphone className="w-4 h-4 text-blue-400" />
+                )}
+              </button>
               <button
                 onClick={onOpenBackup}
                 className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.07] text-slate-300 cursor-pointer"

@@ -7,14 +7,19 @@ import StatsView from './components/StatsView';
 import ExamsTasksView from './components/ExamsTasksView';
 import FocusModeOverlay from './components/FocusModeOverlay';
 import BackupSettingsModal from './components/BackupSettingsModal';
+import DeviceSyncModal from './components/DeviceSyncModal';
 import Toast from './components/Toast';
 
 export default function App() {
   const [backupOpen, setBackupOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
 
   return (
     <BrowserRouter basename={import.meta.env.BASE_URL}>
-      <AppShell onOpenBackup={() => setBackupOpen(true)}>
+      <AppShell
+        onOpenBackup={() => setBackupOpen(true)}
+        onOpenSync={() => setSyncOpen(true)}
+      >
         <Routes>
           <Route index element={<TimerView onOpenBackup={() => setBackupOpen(true)} />} />
           <Route path="planner" element={<PlannerView />} />
@@ -25,7 +30,16 @@ export default function App() {
       </AppShell>
 
       <FocusModeOverlay />
-      {backupOpen && <BackupSettingsModal onClose={() => setBackupOpen(false)} />}
+      {backupOpen && (
+        <BackupSettingsModal
+          onClose={() => setBackupOpen(false)}
+          onOpenSync={() => {
+            setBackupOpen(false);
+            setSyncOpen(true);
+          }}
+        />
+      )}
+      {syncOpen && <DeviceSyncModal onClose={() => setSyncOpen(false)} />}
       <Toast />
     </BrowserRouter>
   );

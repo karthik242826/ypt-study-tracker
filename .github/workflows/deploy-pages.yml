@@ -33,6 +33,8 @@ jobs:
       - name: Build for GitHub Pages
         env:
           VITE_BASE: /${{ github.event.repository.name }}/
+          VITE_SUPABASE_URL: https://xtszgushnvjaxobgfahq.supabase.co
+          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_QUUGvfzwuX69AMyp0zFzwA_xx4NPW1q
         run: npm run build
 
       - name: Add SPA 404 fallback

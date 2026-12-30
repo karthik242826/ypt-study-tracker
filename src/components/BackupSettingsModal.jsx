@@ -8,10 +8,12 @@ import {
   Volume2,
   VolumeX,
   Database,
+  Smartphone,
+  ChevronRight,
 } from 'lucide-react';
 import { useStudy } from '../context/StudyContext';
 
-export default function BackupSettingsModal({ onClose }) {
+export default function BackupSettingsModal({ onClose, onOpenSync }) {
   const {
     settings,
     updateSettings,
@@ -22,6 +24,8 @@ export default function BackupSettingsModal({ onClose }) {
     subjects,
     tasks,
     exams,
+    syncCode,
+    syncStatus,
     showToast,
   } = useStudy();
 
@@ -69,6 +73,32 @@ export default function BackupSettingsModal({ onClose }) {
         </div>
 
         <div className="space-y-5">
+          {/* Phone <-> Laptop Sync Shortcut */}
+          {onOpenSync && (
+            <button
+              type="button"
+              onClick={onOpenSync}
+              className="w-full flex items-center justify-between gap-3 p-4 rounded-2xl bg-gradient-to-r from-blue-500/[0.12] to-purple-500/[0.08] border border-blue-500/25 hover:border-blue-400/45 transition text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-blue-500/20 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-4 h-4 text-blue-300" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white">
+                    {syncCode ? 'Phone & Laptop Sync Active' : 'Sync Phone & Laptop'}
+                  </div>
+                  <div className="text-[11px] text-slate-300 truncate">
+                    {syncCode
+                      ? `${syncStatus === 'synced' ? 'Live' : syncStatus} • ${syncCode}`
+                      : 'Keep mobile and laptop synced automatically — no sign-in'}
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />
+            </button>
+          )}
+
           {/* Preferences */}
           <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-4 space-y-4">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
